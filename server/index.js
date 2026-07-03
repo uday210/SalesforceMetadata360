@@ -53,6 +53,7 @@ function describeActivity(req, res) {
     [/\/api\/update\/report-type-columns$/, () => ({ category: 'Update', action: `Report type ${b.reportType}`, write: true })],
     [/\/api\/update\/workflow$/, () => ({ category: 'Update', action: `Workflow ${b.fullName} (${b.active ? 'active' : 'inactive'})`, write: true })],
     [/\/api\/update\/field-permissions$/, () => ({ category: 'Security', action: `FLS ${b.object}.${b.field} → ${n(b.parentIds)} parents`, write: true })],
+    [/\/api\/update\/field-permissions-bulk$/, () => ({ category: 'Security', action: `Bulk FLS ${b.object} · ${n(b.fields)} fields → ${n(b.parentIds)} parents`, write: true })],
     [/\/api\/clone\/field$/, () => ({ category: 'Clone', action: `Field ${b.sourceFullName} → ${b.newName}`, write: true })],
     [/\/api\/clone\/object$/, () => ({ category: 'Clone', action: `Object ${b.sourceObj} → ${b.newName}`, write: true })],
     [/\/api\/convert\/profile-to-permset$/, () => ({ category: 'Security', action: `Profile ${b.profileName} → perm set ${b.newName}`, write: true })],
@@ -707,6 +708,25 @@ app.post(
     if (!(await guardProduction(org, confirmProduction, res))) return;
     try {
       res.json({ results: await sf.updateFieldPermissions(org, object, field, parentIds, read, edit) });
+    } catch (err) {
+      res.status(400).json({ error: sfError(err) });
+    }
+  })
+);
+
+// Bulk field-level security across MANY fields at once (WRITE).
+app.post(
+  '/api/update/field-permissions-bulk',
+  wrap(async (req, res) => {
+    const { orgId, object, fields, parentIds, read, edit, confirmProduction } = req.body || {};
+    if (!orgId || !object || !Array.isArray(fields) || fields.length === 0 || !Array.isArray(parentIds) || parentIds.length === 0) {
+      return res.status(400).json({ error: 'orgId, object, fields[] and parentIds[] are required' });
+    }
+    const org = store.getOrg(orgId);
+    if (!org) return res.status(404).json({ error: 'Org not found' });
+    if (!(await guardProduction(org, confirmProduction, res))) return;
+    try {
+      res.json({ results: await sf.bulkFieldPermissions(org, object, fields, parentIds, read, edit) });
     } catch (err) {
       res.status(400).json({ error: sfError(err) });
     }

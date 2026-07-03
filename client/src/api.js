@@ -54,6 +54,8 @@ export const api = {
   permissionParents: (orgId) => request(`/api/permission-parents?orgId=${encodeURIComponent(orgId)}`),
   updateFieldPermissions: (body) =>
     request('/api/update/field-permissions', { method: 'POST', body: JSON.stringify(body) }),
+  updateFieldPermissionsBulk: (body) =>
+    request('/api/update/field-permissions-bulk', { method: 'POST', body: JSON.stringify(body) }),
   searchUsers: (orgId, q) =>
     request(`/api/users?orgId=${encodeURIComponent(orgId)}&q=${encodeURIComponent(q || '')}`),
   compareUsers: (orgId, userIds) =>

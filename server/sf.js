@@ -700,6 +700,60 @@ async function updateFieldPermissions(org, object, field, parentIds, read, edit)
   });
 }
 
+/**
+ * Bulk field-level security: set Read/Edit for MANY fields across MANY
+ * profiles/permission sets in one pass. Existing rows are updated, missing
+ * ones created; uses SObject-collection calls (chunked at 200) for speed.
+ * Edit implies Read (Salesforce rejects Edit-without-Read).
+ */
+async function bulkFieldPermissions(org, object, fields, parentIds, read, edit) {
+  const effRead = !!read || !!edit;
+  return runWithConn(org, async (conn) => {
+    const fulls = fields.map((f) => `${object}.${f}`);
+    const existing = [];
+    for (const fgroup of chunk(fulls, 150)) {
+      const rows = await queryAll(
+        conn,
+        `SELECT Id, Field, ParentId FROM FieldPermissions WHERE Field IN (${fgroup
+          .map((f) => `'${escapeSoql(f)}'`)
+          .join(',')}) AND ParentId IN (${parentIds.map((p) => `'${escapeSoql(p)}'`).join(',')})`
+      );
+      existing.push(...rows);
+    }
+    const key = (field, parent) => `${field}::${parent}`;
+    const byKey = new Map(existing.map((r) => [key(r.Field, r.ParentId), r.Id]));
+
+    const creates = [];
+    const updates = [];
+    let skipped = 0;
+    for (const full of fulls) {
+      for (const parentId of parentIds) {
+        const id = byKey.get(key(full, parentId));
+        const rec = { SobjectType: object, Field: full, PermissionsRead: effRead, PermissionsEdit: !!edit };
+        if (id) updates.push({ Id: id, ...rec });
+        else if (effRead) creates.push({ ParentId: parentId, ...rec });
+        else skipped++; // nothing to revoke (no existing row and no access requested)
+      }
+    }
+
+    const results = { total: fulls.length * parentIds.length, created: 0, updated: 0, failed: 0, skipped, errors: [] };
+    const collect = (res, kind) => {
+      [].concat(res).forEach((r) => {
+        if (r && r.success) results[kind]++;
+        else {
+          results.failed++;
+          if (results.errors.length < 25) {
+            results.errors.push([].concat((r && r.errors) || []).map((e) => e.message || e.statusCode || String(e)).join('; '));
+          }
+        }
+      });
+    };
+    for (const grp of chunk(creates, 200)) if (grp.length) collect(await conn.sobject('FieldPermissions').create(grp, { allOrNone: false }), 'created');
+    for (const grp of chunk(updates, 200)) if (grp.length) collect(await conn.sobject('FieldPermissions').update(grp, { allOrNone: false }), 'updated');
+    return results;
+  });
+}
+
 /** List permission-set parents (permission sets + profile-owned) for FLS edits. */
 async function listPermissionParents(org) {
   return runWithConn(org, async (conn) => {
@@ -1664,6 +1718,7 @@ module.exports = {
   createFields,
   createObject,
   updateFieldPermissions,
+  bulkFieldPermissions,
   listPermissionParents,
   fieldPermissionsReport,
   searchUsers,

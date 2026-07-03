@@ -22,7 +22,8 @@ export default function AdminTools({ orgs, baseOrg, only }) {
   const [objects, setObjects] = useState([]);
   const [accObject, setAccObject] = useState('');
   const [fields, setFields] = useState([]);
-  const [accField, setAccField] = useState('');
+  const [selectedFields, setSelectedFields] = useState(() => new Set());
+  const [fieldFilter, setFieldFilter] = useState('');
   const [parents, setParents] = useState([]);
   const [selectedParents, setSelectedParents] = useState(() => new Set());
   const [parentFilter, setParentFilter] = useState('');
@@ -48,12 +49,27 @@ export default function AdminTools({ orgs, baseOrg, only }) {
   useEffect(() => {
     if (!orgId || !accObject) return;
     setFields([]);
-    setAccField('');
+    setSelectedFields(new Set());
+    setFieldFilter('');
+    setAccResult(null);
     api
       .inventoryFields(orgId, accObject)
       .then((d) => setFields(d.fields.map((f) => f.name)))
       .catch((e) => setError(e.message));
   }, [accObject]);
+
+  const visibleFields = useMemo(() => {
+    const q = fieldFilter.trim().toLowerCase();
+    return q ? fields.filter((f) => f.toLowerCase().includes(q)) : fields;
+  }, [fields, fieldFilter]);
+
+  function toggleField(name) {
+    setSelectedFields((s) => {
+      const n = new Set(s);
+      n.has(name) ? n.delete(name) : n.add(name);
+      return n;
+    });
+  }
 
   const visibleParents = useMemo(() => {
     const q = parentFilter.trim().toLowerCase();
@@ -104,10 +120,10 @@ export default function AdminTools({ orgs, baseOrg, only }) {
   function updateAccess() {
     run(
       (confirmProduction) =>
-        api.updateFieldPermissions({
+        api.updateFieldPermissionsBulk({
           orgId,
           object: accObject,
-          field: accField,
+          fields: [...selectedFields],
           parentIds: [...selectedParents],
           read,
           edit,
@@ -194,18 +210,14 @@ export default function AdminTools({ orgs, baseOrg, only }) {
         <section className="panel">
           <h2>Field permissions (field-level security)</h2>
           <p className="muted">
-            Grant or revoke <strong>Read</strong> / <strong>Edit</strong> access to a field for the profiles and
-            permission sets you select. Check Read/Edit below, choose which profiles/permission sets to apply it
-            to, then Update.
+            Grant or revoke <strong>Read</strong> / <strong>Edit</strong> access on one or many fields for the
+            profiles and permission sets you select — applied in a single bulk operation. Uncheck both Read and Edit
+            to <strong>revoke</strong> access. Edit implies Read.
           </p>
           <div className="pickers">
             <label>
               Object
               <SearchableSelect options={objects} value={accObject} onChange={setAccObject} placeholder="Search object…" />
-            </label>
-            <label>
-              Field
-              <SearchableSelect options={fields} value={accField} onChange={setAccField} placeholder="Search field…" disabled={!accObject} />
             </label>
             <label className="check" style={{ alignSelf: 'center' }}>
               <input type="checkbox" checked={read} onChange={(e) => setRead(e.target.checked)} /> Read
@@ -215,7 +227,34 @@ export default function AdminTools({ orgs, baseOrg, only }) {
             </label>
           </div>
 
-          {accField && (
+          {accObject && (
+            <>
+              <div className="panel-head" style={{ marginTop: 12 }}>
+                <h3 style={{ margin: 0 }}>
+                  Fields <span className="muted">({selectedFields.size} of {fields.length} selected)</span>
+                </h3>
+                <span>
+                  <button className="link" onClick={() => setSelectedFields(new Set(visibleFields))} disabled={!visibleFields.length}>
+                    select all{fieldFilter ? ' shown' : ''}
+                  </button>
+                  <button className="link" onClick={() => setSelectedFields(new Set())}>clear</button>
+                </span>
+              </div>
+              <div className="struct-head">
+                <input placeholder="Filter fields…" value={fieldFilter} onChange={(e) => setFieldFilter(e.target.value)} />
+              </div>
+              <div className="pick-list">
+                {visibleFields.map((f) => (
+                  <label key={f} className="pick-item">
+                    <input type="checkbox" checked={selectedFields.has(f)} onChange={() => toggleField(f)} />
+                    {f}
+                  </label>
+                ))}
+              </div>
+            </>
+          )}
+
+          {selectedFields.size > 0 && (
             <>
               <div className="panel-head" style={{ marginTop: 12 }}>
                 <h3 style={{ margin: 0 }}>
@@ -255,28 +294,29 @@ export default function AdminTools({ orgs, baseOrg, only }) {
               </div>
               <div className="diff-toolbar">
                 <button onClick={() => setConfirm('access')} disabled={!selectedParents.size || busy}>
-                  Set {read ? 'Read' : ''}
-                  {read && edit ? '+' : ''}
-                  {edit ? 'Edit' : ''}
-                  {!read && !edit ? 'no access' : ''} on {selectedParents.size} in {orgLabel}
+                  {busy ? 'Applying…' : (
+                    <>
+                      Set {read || edit ? `${read || edit ? 'Read' : ''}${edit ? '+Edit' : ''}` : 'no access'} on{' '}
+                      {selectedFields.size} field(s) × {selectedParents.size} target(s) in {orgLabel}
+                    </>
+                  )}
                 </button>
               </div>
               {accResult && (
-                <table className="summary">
-                  <tbody>
-                    {accResult.map((r) => (
-                      <tr key={r.parentId}>
-                        <td>
-                          <span className={`chip ${r.success ? 'ok' : 'err'}`}>{r.success ? 'updated' : 'failed'}</span>
-                        </td>
-                        <td style={{ width: '100%' }}>
-                          {parents.find((p) => p.id === r.parentId)?.label || r.parentId}
-                          {!r.success && <span className="error"> — {r.errors}</span>}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <div className="ok-banner" style={{ marginTop: 10 }}>
+                  ✓ Bulk FLS applied across {accResult.total} field×target pair(s) — created {accResult.created}, updated{' '}
+                  {accResult.updated}
+                  {accResult.skipped ? `, skipped ${accResult.skipped}` : ''}
+                  {accResult.failed ? <span className="error"> · {accResult.failed} failed</span> : ''}.
+                  {accResult.errors?.length > 0 && (
+                    <div className="error" style={{ marginTop: 6 }}>
+                      {accResult.errors.slice(0, 8).map((e, i) => (
+                        <div key={i}>• {e}</div>
+                      ))}
+                      {accResult.errors.length > 8 && <div>…and more</div>}
+                    </div>
+                  )}
+                </div>
               )}
             </>
           )}
